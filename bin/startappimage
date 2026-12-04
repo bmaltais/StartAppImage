@@ -87,7 +87,7 @@ slug() { tr '[:upper:] ' '[:lower:]-' <<<"$1" | tr -cd 'a-z0-9._-'; }
 #   rec_install_icon ID FILE             copy the icon in place; prints the icon name for the launcher entry
 #   rec_delete ID                        remove the app and every file of it
 #   refresh_desktop_db                   tell the desktop its launcher entries changed
-db_get() { sed -n "s/^$2=//p" "$DB_DIR/$1.env" | head -n1; }
+db_get() { [[ ! -f "$DB_DIR/$1.env" ]] || sed -n "s/^$2=//p" "$DB_DIR/$1.env" | head -n1; } # no manifest yet: empty
 db_write() { # id name source version [KEY=value ...]
   local id=$1 name=$2 source=$3 version=$4
   shift 4
@@ -249,7 +249,7 @@ squash_offset() {
 }
 
 # extract_meta <appimage> <tmpdir> [fallback-name]
-# Sets M_NAME M_COMMENT M_CATS M_ICON (path or empty). Never runs the AppImage: it reads the
+# Sets M_NAME M_COMMENT M_CATS M_VERSION M_WMCLASS M_ICON (path or empty). Never runs the AppImage: it reads the
 # squashfs with unsquashfs, because a hostile file can ship a runtime that ignores --appimage-extract.
 extract_meta() {
   local file=$1 tmp=$2 fallback=${3:-} root desktop icon_name off
@@ -261,12 +261,14 @@ extract_meta() {
   unsq '*.desktop' '.DirIcon'
   desktop=$(find "$root" -maxdepth 1 -name '*.desktop' 2>/dev/null | head -n1 || true)
   [[ -n "$desktop" ]] || die "not a valid AppImage (no .desktop file)"
-  M_NAME=$fallback M_COMMENT="" M_CATS="Utility;" M_ICON="" M_VERSION=""
+  M_NAME=$fallback M_COMMENT="" M_CATS="Utility;" M_ICON="" M_VERSION="" M_WMCLASS=""
   if [[ -n "$desktop" ]]; then
     M_NAME=$(sed -n 's/^Name=//p' "$desktop" | head -n1); M_NAME=${M_NAME:-$fallback}
     M_CATS=$(sed -n 's/^Categories=//p' "$desktop" | head -n1); M_CATS=${M_CATS:-Utility;}
     M_COMMENT=$(sed -n 's/^Comment=//p' "$desktop" | head -n1)
     M_VERSION=$(sed -n 's/^X-AppImage-Version=//p' "$desktop" | head -n1)
+    # Lets a bar or window switcher match the running window to this app. Control characters (a CRLF file) would break the match.
+    M_WMCLASS=$(sed -n 's/^StartupWMClass=//p' "$desktop" | head -n1 | tr -d '[:cntrl:]')
     icon_name=$(sed -n 's/^Icon=//p' "$desktop" | head -n1)
     unsq "$icon_name.*" 'usr/share/icons/*'
     M_ICON=$(find "$root" -maxdepth 1 \( -name "$icon_name.png" -o -name "$icon_name.svg" \) | head -n1 || true)
@@ -379,6 +381,7 @@ Categories=$cats
 Terminal=false
 X-StartAppImage=$id
 EOF
+  [[ -z $M_WMCLASS ]] || desktop_set "$(rec_launcher "$id")" StartupWMClass "$M_WMCLASS"
   db_write "$id" "$display" "$source_rec" "$version" "EXEC=$dest/$id.AppImage"
   [[ $remember -eq 0 ]] || cfg_set INSTALL_DIR "$dest"
   refresh_desktop_db
@@ -581,6 +584,21 @@ cmd_check() {
   fi
 }
 
+# A new version can declare a window class the launcher entry does not have yet. An adopted app's entry is the user's own, so
+# it is left alone, and so is the entry when the new version declares none or cannot be read.
+update_wm_class() { # id
+  local desk tmp wm
+  rec_external "$1" && return 0
+  desk=$(rec_launcher "$1")
+  [[ -f $desk ]] || return 0
+  tmp=$(mktemp -d)
+  wm=$(extract_meta "$(app_exec "$1")" "$tmp" && printf '%s' "$M_WMCLASS") || wm=""
+  rm -rf "$tmp"
+  [[ -n $wm ]] || return 0
+  desktop_set "$desk" StartupWMClass "$wm"
+  refresh_desktop_db
+}
+
 cmd_update() {
   local id cur tag url tmp
   while IFS=$'\t' read -r id cur tag url; do
@@ -589,6 +607,7 @@ cmd_update() {
     chmod +x "$tmp"; mv "$tmp" "$(app_exec "$id")"
     # Only the version changes: the rest of the manifest (EXTERNAL, ICON, DESKTOP, ...) stays.
     db_set "$id" VERSION "$tag"
+    update_wm_class "$id"
   done < <(pending_updates "${1:-}")
   echo "Done."
 }

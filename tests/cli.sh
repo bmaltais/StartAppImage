@@ -40,11 +40,13 @@ fresh_home() {
 }
 
 # fake_appimage FILE NAME VERSION [ICON-EXT|link:TARGET]: an ELF header stub followed by a real squashfs, so it is read
-# like an AppImage but cannot be run (it would fail to execute, which proves nothing ran it).
+# like an AppImage but cannot be run (it would fail to execute, which proves nothing ran it). FAKE_ENTRY adds lines to its
+# .desktop file.
 fake_appimage() {
   local src sq ext=${4:-png}
   src=$(mktemp -d -p "$SCRATCH"); sq="$src.sq"
   printf '[Desktop Entry]\nName=%s\nComment=A demo\nCategories=Graphics;\nX-AppImage-Version=%s\nIcon=demo\nExec=demo\n' "$2" "$3" >"$src/demo.desktop"
+  [[ -z ${FAKE_ENTRY:-} ]] || printf '%s\n' "$FAKE_ENTRY" >>"$src/demo.desktop"
   if [[ $ext == link:* ]]; then ln -s "${ext#link:}" "$src/demo.png"
   elif [[ $ext == svg ]]; then printf '<svg/>' >"$src/demo.svg"; else printf 'png' >"$src/demo.png"; fi
   mksquashfs "$src" "$sq" -noappend -quiet >/dev/null
@@ -72,6 +74,26 @@ t_add_installs_the_app_and_its_integration() {
   has "$(<"$d")" "Exec=\"$APPS/demo-app.AppImage\" %U" "launcher entry"
   has "$(<"$d")" "Icon=startappimage-demo-app" "launcher entry"
   has "$(<"$HOME/.local/share/startappimage/demo-app.env")" "VERSION=1.2" "manifest"
+}
+
+t_add_of_a_new_app_prints_nothing_on_stderr() {
+  install_demo; ok
+  eq "$ERR" "" "stderr"
+}
+
+t_add_carries_the_window_class_into_the_launcher_entry() {
+  FAKE_ENTRY='StartupWMClass=demo-window' install_demo; ok
+  has "$(<"$HOME/.local/share/applications/startappimage-demo-app.desktop")" $'\nStartupWMClass=demo-window\n' "launcher entry"
+}
+
+t_add_writes_no_window_class_when_the_app_declares_none() {
+  install_demo; ok
+  eq "$(grep -c '^StartupWMClass' "$HOME/.local/share/applications/startappimage-demo-app.desktop")" 0 "StartupWMClass lines"
+}
+
+t_add_strips_control_characters_from_the_window_class() {
+  FAKE_ENTRY=$'StartupWMClass=demo\e window\r' install_demo; ok
+  eq "$(grep '^StartupWMClass' "$HOME/.local/share/applications/startappimage-demo-app.desktop")" "StartupWMClass=demo window" "line"
 }
 
 t_add_without_a_source_fails() {
@@ -262,6 +284,53 @@ t_folder_refuses_a_path_outside_home() {
   cli folder /opt/apps; ok
   eq "$(jqv '.ok')" false "ok"; has "$(jqv '.error')" "inside your home" "error"
   cli folder "$HOME"; eq "$(jqv '.ok')" false "home itself is not a folder to install into"
+}
+
+# --- update -------------------------------------------------------------------
+# fake_release TAG FILE: a curl on PATH that answers GitHub's latest release with TAG and downloads FILE.
+fake_release() {
+  mkdir -p "$HOME/stubs"
+  cat >"$HOME/stubs/curl" <<STUB
+#!/usr/bin/env bash
+out=""
+while (( \$# )); do [[ \$1 != -o ]] || out=\$2; shift; done
+if [[ -n \$out ]]; then cp "$2" "\$out"
+else echo '{"tag_name":"$1","assets":[{"name":"Demo.AppImage","browser_download_url":"https://example.invalid/Demo.AppImage"}]}'; fi
+STUB
+  chmod +x "$HOME/stubs/curl"
+  PATH="$HOME/stubs:$PATH"
+}
+
+# update_demo FILE: point the installed Demo App at a fake GitHub release 2.0 whose download is FILE, and update it.
+update_demo() {
+  cli set demo-app --source owner/demo
+  fake_release 2.0 "$1"
+  cli update demo-app
+}
+
+t_update_gives_an_installed_entry_the_window_class_of_the_new_version() {
+  install_demo
+  local d="$HOME/.local/share/applications/startappimage-demo-app.desktop"
+  cli set demo-app --args --flag
+  FAKE_ENTRY='StartupWMClass=demo-window' fake_appimage "$HOME/Downloads/New.AppImage" "Demo App" 2.0
+  update_demo "$HOME/Downloads/New.AppImage"; ok
+  has "$(<"$d")" $'\nStartupWMClass=demo-window\n' "launcher entry"
+  has "$(<"$d")" "Exec=\"$APPS/demo-app.AppImage\" --flag %U" "launcher entry keeps its settings"
+}
+
+t_update_keeps_the_window_class_when_the_new_version_declares_none() {
+  FAKE_ENTRY='StartupWMClass=demo-window' install_demo
+  fake_appimage "$HOME/Downloads/New.AppImage" "Demo App" 2.0
+  update_demo "$HOME/Downloads/New.AppImage"; ok
+  has "$(<"$HOME/.local/share/applications/startappimage-demo-app.desktop")" "StartupWMClass=demo-window" "launcher entry"
+}
+
+t_update_finishes_when_the_new_version_cannot_be_read() {
+  install_demo
+  printf 'not an appimage' >"$HOME/Downloads/New.AppImage"
+  update_demo "$HOME/Downloads/New.AppImage"; ok
+  has "$OUT" "Done." "update output"
+  has "$(<"$HOME/.local/share/startappimage/demo-app.env")" "VERSION=2.0" "manifest"
 }
 
 # --- remove -------------------------------------------------------------------
