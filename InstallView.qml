@@ -1,5 +1,6 @@
 // The install card, shown when an .AppImage is double-clicked or dropped.
 // It sizes itself to its content. Enter takes the primary action, Esc closes.
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
@@ -173,6 +174,7 @@ Item {
           Repeater {
             model: view.svc.locationOptions
             delegate: Chip {
+              required property var modelData
               label: view.svc.short(modelData.path) + (modelData.apps > 0 ? "  ·  " + modelData.apps : "")
               selected: !view.custom && view.svc.installDir === modelData.path
               onClicked: { view.custom = false; view.svc.installDir = modelData.path }

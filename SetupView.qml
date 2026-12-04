@@ -3,8 +3,6 @@
 // manager's gear button. Every change applies the moment it is made, as in StartBar; a change
 // that cannot be made flips back and says why. The look is SettingsWindow's.
 import QtQuick
-import qs.Commons
-import qs.Ui
 
 SettingsWindow {
   id: view
@@ -97,7 +95,7 @@ SettingsWindow {
       hours: d.checkHours, rsize: d.rememberSize, rpos: d.rememberPosition }
     view.vals = v
     var args = []
-    for (var k in v) args.push(view.flags[k], String(v[k]))
+    for (const k in v) args.push(view.flags[k], String(v[k]))
     view.svc.applySetting(args)
   }
 
