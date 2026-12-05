@@ -22,6 +22,7 @@ BIN_DIR="$HOME/.local/bin"
 SVG_ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 DB_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/startappimage"
 PLUGIN_ID="io.github.bmaltais.startappimage"
+SELF_REPO="bmaltais/StartAppImage"
 
 # With --json (add, set) a failure is one JSON line on stdout, {ok:false, field, error}; field names the setting it was
 # about ("source", "dir", ...) or is empty. DIE_FIELD=source die "..." sets it. Otherwise it is a line on stderr.
@@ -40,7 +41,31 @@ expand_dir() { local p=${1/#\~/$HOME}; printf '%s' "${p%/}"; }
 inside_home() { [[ $1 == "$HOME"/* ]]; }
 # Progress for a person: stdout, or stderr when stdout is reserved for the JSON result.
 say() { if [[ $JSON_RESULT == 1 ]]; then echo "$*" >&2; else echo "$*"; fi; }
-need() { command -v "$1" >/dev/null || die "missing dependency: $1"; }
+pkg_of() { case $1 in unsquashfs) echo squashfs-tools ;; xdg-mime) echo xdg-utils ;; *) echo "$1" ;; esac; }
+need() { command -v "$1" >/dev/null || die "missing dependency: $1. Install the $(pkg_of "$1") package: StartAppImage's settings have an Install button"; }
+
+# missing_packages: the packages to install, one per line. libfuse 2 is what most AppImages need in order to start.
+missing_packages() {
+  local c
+  for c in curl jq unsquashfs xdg-mime; do command -v "$c" >/dev/null || pkg_of "$c"; done
+  [[ -e ${STARTAPPIMAGE_LIBFUSE:-/usr/lib/libfuse.so.2} ]] || echo fuse2
+}
+
+# deps [--install]: list what is missing, or install it. Installing asks for a password, so it needs a terminal.
+cmd_deps() {
+  local -a missing
+  mapfile -t missing < <(missing_packages)
+  if [[ ${1:-} != --install ]]; then
+    [[ ${#missing[@]} -eq 0 ]] || printf '%s\n' "${missing[@]}"
+    return 0
+  fi
+  if [[ ${#missing[@]} -eq 0 ]]; then echo "Everything StartAppImage needs is installed."; return 0; fi
+  echo "Installing: ${missing[*]}"
+  if command -v omarchy-pkg-add >/dev/null; then omarchy-pkg-add "${missing[@]}"
+  elif command -v pacman >/dev/null; then sudo pacman -S --needed "${missing[@]}"
+  else die "install these packages with your package manager: ${missing[*]}"
+  fi
+}
 
 usage() {
   cat <<EOF
@@ -73,6 +98,8 @@ Usage: startappimage <command> [args]
                                             Switch each piece of integration on or off (B is true|false)
   register                                  Same as: setup --launcher true --handler true
   unregister                                Switch all three off (installed apps are left alone)
+  deps [--install]                          List the packages StartAppImage is missing, or install them
+  self-update [--check] [--json]            Update StartAppImage itself to its latest release
   help                                      Show this help
 EOF
 }
@@ -256,6 +283,31 @@ cmd_resolve() {
     res false noasset "The latest release has no AppImage for $(uname -m)${assets:+ (found: $assets)}"; return 0
   fi
   res true
+}
+
+# --- self update ----------------------------------------------------------------
+# self-update [--check [--json]]: compare this plugin's version with its latest release; without --check, update it.
+# `omarchy plugin update` does the update: it fast-forwards the plugin's checkout, validates it and reloads the shell's plugins.
+cmd_self_update() {
+  need jq; need curl
+  local check=0 json=0 a current latest="" body available=false
+  for a in "$@"; do
+    case $a in --check) check=1 ;; --json) json=1 ;; *) die "self-update: unknown option $a" ;; esac
+  done
+  current=$(jq -r .version "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../manifest.json")
+  body=$(gh_get "$SELF_REPO/releases/latest") || die "could not reach GitHub"
+  [[ ${body##*$'\n'} == 200 ]] || die "GitHub answered ${body##*$'\n'}, try again later"
+  latest=$(jq -r .tag_name <<<"${body%$'\n'*}"); latest=${latest#v}
+  [[ $latest == "$current" || $(printf '%s\n' "$current" "$latest" | sort -V | tail -n1) != "$latest" ]] || available=true
+  if (( json )); then
+    jq -nc --arg current "$current" --arg latest "$latest" --argjson available "$available" '{current:$current, latest:$latest, available:$available}'
+  elif [[ $available == false ]]; then echo "StartAppImage $current is up to date."
+  elif (( check )); then echo "StartAppImage $current -> $latest"
+  else
+    command -v omarchy-plugin-update >/dev/null || die "update this plugin the way you installed it (omarchy-plugin-update was not found)"
+    echo "Updating StartAppImage $current -> $latest"
+    omarchy-plugin-update "$PLUGIN_ID" --yes
+  fi
 }
 
 # --- metadata ------------------------------------------------------------------
@@ -930,6 +982,8 @@ case "${1:-help}" in
   set) shift; cmd_set "$@" ;;
   run) shift; cmd_run "$@" ;;
   integration) cmd_integration ;;
+  deps) shift; cmd_deps "$@" ;;
+  self-update) shift; cmd_self_update "$@" ;;
   setup) shift; cmd_setup "$@" ;;
   register) cmd_register ;;
   unregister) cmd_unregister ;;

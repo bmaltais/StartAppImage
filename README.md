@@ -45,7 +45,7 @@ Every change in the settings window **applies the moment you make it**, as in St
 
 <img src="screenshots/settings-window.png" alt="The settings window floating over the manager: pages on the left (General, Bar, Updates, Window), the settings of the chosen page on the right, and a footer with Reset to defaults" width="620">
 
-Only your home folder is touched. Everything the plugin needs (`bash`, `curl`, `jq`, `notify-send`) comes with Omarchy, except `unsquashfs` (package `squashfs-tools`), which reads an AppImage's name and icon without running it.
+Only your home folder is touched. Everything the plugin needs (`bash`, `curl`, `jq`, `notify-send`) comes with Omarchy, except `unsquashfs` (package `squashfs-tools`), which reads an AppImage's name and icon without running it; the setup card offers to install what is missing.
 
 Prefer the terminal? `startappimage setup --launcher true --handler true --cli true` does the same for those three, and `startappimage integration` prints the current state as JSON. `register` and `unregister` still work.
 
@@ -72,6 +72,8 @@ Open **StartAppImage** from the app launcher, or bind a key to it (see [Commands
 - **One row per app.** Its icon, name, version and where it came from, with a dot that turns to your accent colour when an update is waiting.
 - **Open, settings, uninstall.** Three buttons on every row. Uninstall asks first. A click anywhere on a row highlights it.
 - **Updates.** Apps installed from a GitHub release are checked every six hours by default (change it, or turn it off, in the settings window or with `setup --check-hours N`). A system popup with **Update** and **Open manager** buttons appears when something new is out. **Update** and **Update all** appear when there is something to update.
+- **First run.** If a package StartAppImage needs is missing (`curl`, `jq`, `squashfs-tools`, `xdg-utils`, `fuse2`), the setup card shows an **Install** button that opens a terminal and asks for your password. `startappimage deps --install` does the same.
+- **Updates itself.** The settings window's Updates page shows whether a newer StartAppImage release is out, with an **Update** button; `startappimage self-update` does the same (through `omarchy plugin update`).
 - **Install from anywhere.** **Install AppImage…** takes a file path, a download URL or `github:owner/repo` or a github.com/owner/repo link (its `/releases` page, one `/releases/tag/…` page or a release download link). A repository with only pre-releases installs and updates from the newest one that has an AppImage.
 - **Apps installed by something else.** Any launcher entry that starts an `.AppImage` is adopted and tagged `EXTERNAL`, so apps put there by another launcher are listed too. You can open, configure and uninstall them like the rest. Uninstalling an external app deletes its file, so the confirmation asks "Delete the app?". StartAppImage does not update them unless you give them an update source.
 - **Bar icon (optional).** Switch on "Bar icon" in the settings window (or `setup --bar-icon true`) for an icon on the Omarchy bar that opens the manager and lights up when an update is waiting.

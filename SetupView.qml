@@ -21,8 +21,21 @@ SettingsWindow {
   footerText: view.integ.done ? "Changes apply instantly" : "Choose what to switch on. Changes apply instantly."
 
   // ---- what there is to set -----------------------------------------------------
+  // Shown only while something is missing, so a first run can put it right in one click.
+  readonly property var depsFields: view.svc.missingDeps.length === 0 ? [] : [
+    { key: "deps", type: "action", label: "Missing packages", button: "Install",
+      hint: "StartAppImage needs " + view.svc.missingDeps.join(", ") + ". Install opens a terminal that asks for your password." }
+  ]
+
+  readonly property var selfFields: !view.svc.self.current ? [] : [
+    view.svc.self.available
+      ? { key: "self", type: "action", label: "StartAppImage " + view.svc.self.latest + " is available", button: "Update",
+          hint: "You have " + view.svc.self.current + ". Update opens a terminal and reloads the plugin." }
+      : { key: "self", type: "info", label: "StartAppImage " + view.svc.self.current, hint: "This is the latest release." }
+  ]
+
   pages: [
-    { title: "General", fields: [
+    { title: "General", fields: view.depsFields.concat([
       { key: "launcher", type: "bool", label: "App launcher entry",
         hint: "Adds StartAppImage to the app launcher (SUPER + space) to open the manager." },
       { key: "handler", type: "choice", label: "Open .AppImage files with",
@@ -37,19 +50,19 @@ SettingsWindow {
         hint: view.cliBlocked
           ? view.integ.cli.path + " already exists and is not StartAppImage, so it is left alone."
           : "Links " + (view.integ.cli ? view.integ.cli.path : "") + " so you can run startappimage in a terminal." }
-    ] },
+    ]) },
     { title: "Bar", fields: [
       { key: "barIcon", type: "bool", label: "Bar icon",
         hint: "An icon on the Omarchy bar that opens the manager and lights up when an update is waiting. You can drag it around the bar." }
     ] },
-    { title: "Updates", fields: [
+    { title: "Updates", fields: view.selfFields.concat([
       { key: "hours", type: "choice", label: "Check for updates",
         options: [
           { value: 1, label: "Hourly" }, { value: 6, label: "6 hours" }, { value: 24, label: "Daily" },
           { value: 168, label: "Weekly" }, { value: 0, label: "Never" }
         ],
         hint: "Apps installed from a GitHub release are checked in the background, and a popup offers the update when a new version is out." }
-    ] },
+    ]) },
     { title: "Window", fields: [
       { key: "rsize", type: "bool", label: "Remember size",
         hint: "The manager reopens at the size you gave it. Drag its bottom-right corner to resize." },
@@ -65,6 +78,8 @@ SettingsWindow {
   })
 
   onChanged: function (key, value) {
+    if (key === "deps") { view.svc.installDeps(); return }
+    if (key === "self") { view.svc.updateSelf(); return }
     var next = Object.assign({}, view.vals)
     next[key] = value
     view.vals = next

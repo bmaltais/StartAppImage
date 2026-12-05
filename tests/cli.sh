@@ -405,6 +405,61 @@ t_add_refuses_a_desktop_entry_that_links_outside_the_image() {
   refused "no .desktop file"
 }
 
+# --- dependencies --------------------------------------------------------------
+# hide_command NAME: a PATH holding every system command but NAME.
+hide_command() {
+  mkdir -p "$HOME/path"
+  ln -s /usr/bin/* "$HOME/path/" 2>/dev/null
+  rm -f "$HOME/path/$1"
+  export PATH="$HOME/path:$HOME/path"
+}
+
+t_deps_lists_nothing_when_all_is_there() {
+  touch "$HOME/libfuse"; STARTAPPIMAGE_LIBFUSE="$HOME/libfuse" cli deps; ok
+  eq "$OUT" "" "missing packages"
+}
+
+t_deps_names_the_packages_that_are_missing() {
+  hide_command unsquashfs
+  STARTAPPIMAGE_LIBFUSE="$HOME/none" cli deps; ok
+  eq "$OUT" $'squashfs-tools\nfuse2' "missing packages"
+}
+
+t_deps_install_hands_the_missing_packages_to_the_package_helper() {
+  hide_command unsquashfs
+  printf '#!/usr/bin/env bash\necho "pkg-add $*"\n' >"$HOME/path/omarchy-pkg-add.new"
+  chmod +x "$HOME/path/omarchy-pkg-add.new"; mv -f "$HOME/path/omarchy-pkg-add.new" "$HOME/path/omarchy-pkg-add"
+  touch "$HOME/libfuse"; STARTAPPIMAGE_LIBFUSE="$HOME/libfuse" cli deps --install; ok
+  has "$OUT" "pkg-add squashfs-tools" "install output"
+}
+
+t_a_missing_tool_is_named_with_its_package() {
+  fake_appimage "$HOME/Downloads/Demo.AppImage" "Demo App" 1.2
+  hide_command unsquashfs
+  cli add "$HOME/Downloads/Demo.AppImage"
+  refused "Install the squashfs-tools package"
+}
+
+# --- self update ----------------------------------------------------------------
+# fake_self TAG: GitHub says TAG is the latest release, and omarchy-plugin-update records how it was called.
+fake_self() {
+  fake_release "$1" /dev/null
+  printf '#!/usr/bin/env bash\necho "plugin-update $*"\n' >"$HOME/stubs/omarchy-plugin-update"
+  chmod +x "$HOME/stubs/omarchy-plugin-update"
+}
+
+t_self_update_updates_the_plugin_when_the_release_is_newer() {
+  fake_self v999.0.0
+  cli self-update --check --json; ok; eq "$(jqv '.available')" true "available"; eq "$(jqv '.latest')" 999.0.0 "latest"
+  cli self-update; ok; has "$OUT" "plugin-update io.github.bmaltais.startappimage --yes" "output"
+}
+
+t_self_update_leaves_a_current_or_newer_checkout_alone() {
+  fake_self v0.0.1
+  cli self-update; ok; has "$OUT" "is up to date" "output"
+  [[ $OUT != *plugin-update* ]] || fail "it must not update"
+}
+
 # --- remove -------------------------------------------------------------------
 t_remove_deletes_every_file_the_install_made() {
   install_demo
