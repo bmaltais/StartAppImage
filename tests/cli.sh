@@ -455,7 +455,7 @@ t_a_missing_tool_is_named_with_its_package() {
   fake_appimage "$HOME/Downloads/Demo.AppImage" "Demo App" 1.2
   hide_command unsquashfs
   cli add "$HOME/Downloads/Demo.AppImage"
-  refused "Install the squashfs-tools package"
+  refused "sudo pacman -S squashfs-tools"
 }
 
 # --- self update ----------------------------------------------------------------
@@ -699,6 +699,15 @@ t_every_qml_text_item_is_plain_text() {
     bad=$(grep -n -A1 -E '^\s*Text \{$' "$f" | grep -E '^[0-9]+-' | grep -v 'textFormat: Text.PlainText' || true)
     [[ -z $bad ]] || fail "$(basename "$f"): a Text without textFormat: Text.PlainText right after it"
   done
+}
+
+t_info_without_unsquashfs_says_which_package_to_install() {
+  fake_appimage "$HOME/Downloads/Demo.AppImage" "Demo App" 1.2
+  mkdir "$SCRATCH/nobin"
+  local t; for t in head realpath dirname basename cat mktemp rm date sed grep jq readlink od tr; do ln -s "$(command -v "$t")" "$SCRATCH/nobin/$t"; done
+  OUT=$(PATH="$SCRATCH/nobin" "$BASH" "$CLI" info "$HOME/Downloads/Demo.AppImage" 2>"$SCRATCH/err"); CODE=$?
+  ERR=$(<"$SCRATCH/err")
+  refused "sudo pacman -S squashfs-tools"
 }
 
 t_info_never_runs_the_file() {

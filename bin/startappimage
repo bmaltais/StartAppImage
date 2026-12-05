@@ -42,7 +42,9 @@ inside_home() { [[ $1 == "$HOME"/* ]]; }
 # Progress for a person: stdout, or stderr when stdout is reserved for the JSON result.
 say() { if [[ $JSON_RESULT == 1 ]]; then echo "$*" >&2; else echo "$*"; fi; }
 pkg_of() { case $1 in unsquashfs) echo squashfs-tools ;; xdg-mime) echo xdg-utils ;; *) echo "$1" ;; esac; }
-need() { command -v "$1" >/dev/null || die "missing dependency: $1. Install the $(pkg_of "$1") package: StartAppImage's settings have an Install button"; }
+need() {
+  command -v "$1" >/dev/null || die "missing dependency: $1. Install it with: sudo pacman -S $(pkg_of "$1") (or press Install in StartAppImage's settings)"
+}
 
 # missing_packages: the packages to install, one per line. libfuse 2 is what most AppImages need in order to start.
 missing_packages() {
