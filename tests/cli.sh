@@ -489,6 +489,17 @@ t_self_update_leaves_a_newer_checkout_alone() {
   unset STARTAPPIMAGE_PLUGIN_DIR
 }
 
+# --- run ------------------------------------------------------------------------
+t_run_takes_an_installed_app_over_a_file_of_the_same_name_here() {
+  install_demo
+  printf '#!/usr/bin/env bash\necho the app\n' >"$APPS/demo-app.AppImage"
+  printf '#!/usr/bin/env bash\necho a stray file\n' >"$HOME/demo-app"; chmod +x "$HOME/demo-app"
+  cd "$HOME" || return
+  cli run demo-app; ok; eq "$OUT" "the app" "by name"
+  cli run ./demo-app; ok; eq "$OUT" "a stray file" "by path"
+  cd "$ROOT" || return
+}
+
 # --- remove -------------------------------------------------------------------
 t_remove_deletes_every_file_the_install_made() {
   install_demo

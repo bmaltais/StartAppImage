@@ -398,7 +398,11 @@ cmd_info() {
 # run <file|id>: run an AppImage file, or an installed app by id.
 cmd_run() {
   local t=${1:-}
-  [[ -f "$t" ]] || t=$(app_exec "$(slug "$t")")
+  # A bare word that names an installed app is that app, even when the current folder (the shell's is $HOME) holds a file of
+  # the same name. A path, or any other name, is a file.
+  if [[ $t != */* ]] && rec_exists "$(slug "$t")"; then t=$(app_exec "$(slug "$t")")
+  elif [[ ! -f "$t" ]]; then t=$(app_exec "$(slug "$t")")
+  fi
   [[ -f "$t" ]] || die "run: no such file or installed app: ${1:-}"
   chmod +x "$t"; exec "$(realpath "$t")"
 }
