@@ -1,6 +1,7 @@
 // The manager: what is installed, what has an update, and a way to add more.
 // Opened from the launcher. Keyboard: type to search, Up/Down to move,
 // Enter opens, Ctrl+U updates, Delete uninstalls (after a confirmation).
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
 import qs.Commons
@@ -195,6 +196,8 @@ Item {
         onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
 
         delegate: AppRow {
+          required property var modelData
+          required property int index
           width: ListView.view.width
           app: modelData
           current: index === view.cursor

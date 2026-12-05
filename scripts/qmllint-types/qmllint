@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# `qmllint` with the Omarchy shell's types, put first on PATH by devkit.conf so the devkit's check uses it.
+#
+# The plugin imports qs.Commons and qs.Ui, which only exist inside the running shell, so qmllint is given a throwaway copy of them
+# from the installed shell. The shell also declares some objects as a bare QtObject (Style.font, Color.menu, a widget's bar), whose
+# members qmllint cannot see; in the copy those get their real types, so a misspelt member is still reported.
+# Where qmllint or the shell is missing this exits 127, so the devkit looks for a plain qmllint: without one (CI) it reports the
+# QML step as skipped, and with one but no shell every qs import is a warning and the step fails.
+set -euo pipefail
+shell=${OMARCHY_PATH:-/usr/share/omarchy}/shell
+real=/usr/lib/qt6/bin/qmllint
+[[ -x $real && -d $shell/Commons && -d $shell/Ui ]] || exit 127
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/qs"
+cp -r "$shell/Commons" "$shell/Ui" "$tmp/qs/"
+
+# `property QtObject name: QtObject { ... }` becomes an inline component and a property of that type.
+for f in "$tmp"/qs/Commons/{Color,Style}.qml; do
+  awk '
+    /^  (readonly )?property QtObject [a-zA-Z]+: QtObject \{$/ {
+      name = $0; sub(/: QtObject \{$/, "", name); sub(/.* /, "", name)
+      type = toupper(substr(name, 1, 1)) substr(name, 2) "Group"
+      print "  component " type ": QtObject {"; next
+    }
+    type != "" && /^  \}$/ { print; print "  readonly property " type " " name ": " type " {}"; type = ""; next }
+    { print }
+  ' "$f" >"$f.typed"
+  mv "$f.typed" "$f"
+done
+sed -i 's/^  property QtObject bar: null$/  property PluginBarApi bar: null/' "$tmp/qs/Ui/BarWidget.qml"
+
+"$real" -I "$tmp" "$@"

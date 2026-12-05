@@ -1,7 +1,6 @@
 // A small selectable choice: a folder, "Shown"/"Hidden", and so on.
 import QtQuick
 import qs.Commons
-import qs.Ui
 
 Rectangle {
   id: chip

@@ -19,7 +19,7 @@ How a change gets checked, from the cheapest check to trying it in a live shell.
 One command, no running shell needed: `scripts/check.sh` is the devkit's `check` (shell scripts, the devkit's project rules, qmllint, the manifest) plus the steps `devkit_check` adds in `devkit.conf` (`tests/cli.sh` and the icon check). The pre-commit hook runs it and refuses a commit on `main`; CI runs the same, where the QML and manifest steps skip themselves.
 
 - **Enable the hook once per clone:** `scripts/devkit/bin/pre-commit --install`. Override for the rare commit that must go on `main`: `ALLOW_MAIN=1 git commit`.
-- **QML warnings.** `scripts/qmllint` fails only on a warning `scripts/qmllint-baseline.txt` does not list; about ninety are standing noise, because `qmllint` cannot see Quickshell's or Omarchy's types. If a new one is a real name from the shell, accept it with `scripts/qmllint --update`. Some warnings are real bugs and can never be baselined (a property that hides one of `Item`'s, such as `state`): rename it.
+- **QML warnings.** None is accepted: there is no baseline. `devkit.conf` puts `scripts/qmllint-types/qmllint` first on `PATH`, which gives `qmllint` a copy of the installed shell's `qs.Commons` and `qs.Ui`, with real types for what the shell declares as a bare `QtObject` (`Style.font`, `Color.menu`, a widget's `bar`). Fix a warning in the code. The one exception is on `PanelWindow` in `Service.qml`, which Quickshell's type information calls uncreatable. The devkit's `--update` and its "accept it" hint do not apply here. Where the Omarchy shell is missing but `qmllint` is installed, every `qs` import is reported and the step fails.
 - **Project rules** are the devkit's `bin/lint` (no `setsid -f` launch that keeps the caller's output open) and `icons` in `devkit.conf`: no empty `iconText` (an icon whose glyph was lost in an edit).
 - **Command-line tests.** `tests/cli.sh` runs `bin/startappimage` against a throwaway `$HOME` with a fake AppImage and asserts exit codes, JSON and files on disk (add, list, config, set, remove, adopted apps, locations, window, setup). A test is a `t_*` function; name words on the command line select tests. It never touches the network, the real home or the desktop, so it also runs in CI. Update checks against GitHub are not covered yet.
 - **What it cannot catch:** a layout that looks wrong, a click that misses, anything about the live shell. That is what the test session is for.
@@ -58,8 +58,8 @@ For when someone wants to see the change in their own shell. `scripts/reload [op
 |---|---|
 | `devkit.conf` | what the devkit needs to know about this plugin: its id, layer, sandbox, commands |
 | `scripts/devkit/` | the devkit, a git submodule (clone with `--recurse-submodules`, or `git submodule update --init`; update with `git -C scripts/devkit checkout vX.Y.Z`, then commit): development tooling, so it is not in what a user installs |
-| `scripts/dev`, `tour.sh`, `sheet`, `reload`, `pointer`, `qmllint`, `check.sh` | two-line wrappers of the devkit's `dev`, `tour`, `sheet`, `reload`, `pointer`, `qmllint`, `check` for this checkout |
-| `scripts/qmllint-baseline.txt`, `.shellcheckrc` | the standing QML warnings, and the shellcheck rules |
+| `scripts/dev`, `tour.sh`, `sheet`, `reload`, `pointer`, `check.sh` | two-line wrappers of the devkit's `dev`, `tour`, `sheet`, `reload`, `pointer`, `check` for this checkout |
+| `scripts/qmllint-types/qmllint`, `.shellcheckrc` | `qmllint` with the shell's types, and the shellcheck rules |
 | `.githooks/pre-commit`, `.github/workflows/check.yml` | the hook (refuses `main`, runs the checks) and the CI job (the devkit's `app-check.yml`) |
 | `tests/cli.sh` | the command-line behaviour tests |
 | `scripts/screenshots.sh`, `scripts/preview.sh` | the README screenshots and the marketplace picture |

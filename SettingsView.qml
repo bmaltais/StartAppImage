@@ -3,8 +3,6 @@
 // settings window. Every change applies the moment it is made (text boxes on Enter or when they
 // lose focus), and goes to `startappimage set`.
 import QtQuick
-import qs.Commons
-import qs.Ui
 
 SettingsWindow {
   id: view

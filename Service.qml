@@ -5,6 +5,7 @@
 //   omarchy-shell io.github.bmaltais.startappimage open            toggle the manager
 //   omarchy-shell io.github.bmaltais.startappimage install <file>  show the install card
 //   omarchy-shell io.github.bmaltais.startappimage setup           show the setup card
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Effects
 import Quickshell
@@ -96,7 +97,7 @@ Item {
   function focusedScreen() {
     var monitor = Hyprland.focusedMonitor
     var screens = Quickshell.screens
-    for (var i = 0; i < screens.length; i++) {
+    for (let i = 0; i < screens.length; i++) {
       if (monitor && screens[i].name === monitor.name) return screens[i]
     }
     return screens.length ? screens[0] : null
@@ -362,7 +363,7 @@ Item {
     property string last: ""
     // stdout is {ok} or {ok: false, field, error}; a failure the CLI could not put in JSON is a plain stderr line.
     stdout: SplitParser {
-      onRead: line => { try { var r = JSON.parse(line); if (!r.ok) setupProc.last = r.error } catch (e) {} }
+      onRead: line => { try { const r = JSON.parse(line); if (!r.ok) setupProc.last = r.error } catch (e) {} }
     }
     stderr: SplitParser { onRead: line => { if (setupProc.last === "") setupProc.last = line.replace(/^startappimage: /, "") } }
     onStarted: { setupProc.last = ""; console.log("startappimage setup:", JSON.stringify(setupProc.command)) }
@@ -425,7 +426,7 @@ Item {
     stdout: StdioCollector {
       onStreamFinished: {
         try {
-          var w = JSON.parse(text)
+          const w = JSON.parse(text)
           win.sizeW = w.w > 0 ? w.w : 0
           win.sizeH = w.h > 0 ? w.h : 0
           win.dragX = w.x
@@ -474,7 +475,7 @@ Item {
     stdout: SplitParser {
       onRead: line => {
         try {
-          var r = JSON.parse(line)
+          const r = JSON.parse(line)
           if (!r.ok) { root.settingsError = r.error; root.settingsErrorField = r.field }
         } catch (e) { root.settingsError = line }
       }
@@ -533,7 +534,7 @@ Item {
     stdout: SplitParser {
       onRead: line => {
         try {
-          var r = JSON.parse(line)
+          const r = JSON.parse(line)
           root.installLog += (r.ok ? "Removed " + r.id : r.error) + "\n"
         } catch (e) { root.installLog += line + "\n" }
       }
@@ -559,7 +560,7 @@ Item {
       // otherwise show "Update available" again for a moment, as if the click had not taken.
       if (code === 0 && actionProc.updated !== "") {
         if (actionProc.updated === "*") root.updates = ({})
-        else { var next = Object.assign({}, root.updates); delete next[actionProc.updated]; root.updates = next }
+        else { const next = Object.assign({}, root.updates); delete next[actionProc.updated]; root.updates = next }
       }
       root.say(code === 0 ? done : (last !== "" ? last : "Something went wrong"), code !== 0)
       root.refresh()
@@ -570,7 +571,7 @@ Item {
   // ---- background update check --------------------------------------------------------
   function announce() {
     var fresh = []
-    for (var id in root.updates) {
+    for (const id in root.updates) {
       if (root.notified[id] !== root.updates[id]) fresh.push(id)
     }
     if (fresh.length === 0) return
@@ -609,7 +610,8 @@ Item {
   Timer { id: noticeTimer; interval: 6000; onTriggered: root.notice = "" }
 
   // ---- the window ------------------------------------------------------------------------
-  PanelWindow {
+  // Quickshell makes PanelWindow through a platform backend, which its type information calls uncreatable.
+  PanelWindow { // qmllint disable uncreatable-type
     id: win
     visible: root.shown && root.ready
     screen: root.targetScreen
@@ -791,6 +793,7 @@ Item {
         Repeater {
           model: [0, 1]
           Rectangle {
+            required property int index
             width: Style.space(10) - index * Style.space(5)
             height: Math.max(1, Style.normalBorderWidth)
             radius: height / 2
@@ -916,6 +919,7 @@ Item {
         Repeater {
           model: [0, 1]
           Rectangle {
+            required property int index
             width: Style.space(10) - index * Style.space(5)
             height: Math.max(1, Style.normalBorderWidth)
             radius: height / 2
