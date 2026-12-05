@@ -75,6 +75,8 @@ Item {
   property bool integLoaded: false
   property bool setupBusy: false
   property bool offerSetup: false            // true while the one-time check runs
+  property var missingDeps: []               // packages `deps` reports as not installed
+  property var self: ({})                    // this plugin: {current, latest, available}
 
   // ---- per-app settings --------------------------------------------------------
   property var settingsApp: ({})
@@ -161,7 +163,17 @@ Item {
     root.appSettingsOpen = false
     root.setupOpen = true
     integProc.running = true
+    depsProc.running = true
+    selfProc.running = true
   }
+
+  // In a terminal: installing asks for a password, and updating reloads this plugin, so neither can be a child of it.
+  function inTerminal(args) {
+    Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation",
+      "'" + root.cli.replace(/'/g, "'\\''") + "' " + args])
+  }
+  function installDeps() { root.inTerminal("deps --install") }
+  function updateSelf() { root.inTerminal("self-update") }
 
   function skipSetup() {
     skipProc.running = true
@@ -356,6 +368,23 @@ Item {
     }
   }
 
+  Process {
+    id: depsProc
+    command: [root.cli, "deps"]
+    stdout: StdioCollector {
+      onStreamFinished: root.missingDeps = text.split("\n").filter(function (l) { return l !== "" })
+    }
+  }
+  Timer { interval: 3000; repeat: true; running: root.setupOpen && root.missingDeps.length > 0; onTriggered: depsProc.running = true }
+
+  Process {
+    id: selfProc
+    command: [root.cli, "self-update", "--check", "--json"]
+    stdout: StdioCollector {
+      onStreamFinished: { try { root.self = JSON.parse(text) } catch (e) { root.self = ({}) } }
+    }
+  }
+
   Process { id: skipProc; command: [root.cli, "setup", "--done"] }
 
   Process {
@@ -500,7 +529,8 @@ Item {
           root.installState = "ready"
           root.chooseDir()
         } catch (e) {
-          root.installLog = "Could not read this file."
+          // The CLI's own reason (stderr) is kept; this is only for output that was not JSON at all.
+          if (root.installLog.trim() === "") root.installLog = "Could not read this file."
           root.installState = "failed"
         }
       }

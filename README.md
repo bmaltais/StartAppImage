@@ -26,8 +26,11 @@
 ## Install
 
 ```sh
+sudo pacman -S --needed squashfs-tools
 omarchy plugin add https://github.com/bmaltais/StartAppImage.git --enable
 ```
+
+`squashfs-tools` provides `unsquashfs`, which reads an AppImage's name and icon without running it. Omarchy does not ship it, and installing an AppImage fails with "missing dependency: unsquashfs" until it is there.
 
 That is all. A few seconds after the shell loads, the **settings window** opens once and offers to switch on the three things that make StartAppImage feel built in. **Enable recommended** turns them all on; **Not now** leaves everything as it was.
 
@@ -45,7 +48,7 @@ Every change in the settings window **applies the moment you make it**, as in St
 
 <img src="screenshots/settings-window.png" alt="The settings window floating over the manager: pages on the left (General, Bar, Updates, Window), the settings of the chosen page on the right, and a footer with Reset to defaults" width="620">
 
-Only your home folder is touched. Everything the plugin needs (`bash`, `curl`, `jq`, `notify-send`) comes with Omarchy, except `unsquashfs` (package `squashfs-tools`), which reads an AppImage's name and icon without running it.
+Only your home folder is touched. Everything the plugin needs (`bash`, `curl`, `jq`, `notify-send`) comes with Omarchy, except `unsquashfs` (package `squashfs-tools`, installed in the first step above); the setup card offers to install whatever is missing.
 
 Prefer the terminal? `startappimage setup --launcher true --handler true --cli true` does the same for those three, and `startappimage integration` prints the current state as JSON. `register` and `unregister` still work.
 
@@ -72,7 +75,9 @@ Open **StartAppImage** from the app launcher, or bind a key to it (see [Commands
 - **One row per app.** Its icon, name, version and where it came from, with a dot that turns to your accent colour when an update is waiting.
 - **Open, settings, uninstall.** Three buttons on every row. Uninstall asks first. A click anywhere on a row highlights it.
 - **Updates.** Apps installed from a GitHub release are checked every six hours by default (change it, or turn it off, in the settings window or with `setup --check-hours N`). A system popup with **Update** and **Open manager** buttons appears when something new is out. **Update** and **Update all** appear when there is something to update.
-- **Install from anywhere.** **Install AppImage…** takes a file path, a download URL or `github:owner/repo` or a github.com/owner/repo(/releases) link.
+- **First run.** If a package StartAppImage needs is missing (`curl`, `jq`, `squashfs-tools`, `xdg-utils`, `fuse2`), the setup card shows an **Install** button that opens a terminal and asks for your password. `startappimage deps --install` does the same.
+- **Updates itself.** The settings window's Updates page shows whether a newer StartAppImage release is out, with an **Update** button; `startappimage self-update` does the same, moving the plugin's git checkout to exactly that release.
+- **Install from anywhere.** **Install AppImage…** takes a file path, a download URL or `github:owner/repo` or a github.com/owner/repo link (its `/releases` page, one `/releases/tag/…` page or a release download link). A repository with only pre-releases installs and updates from the newest one that has an AppImage.
 - **Apps installed by something else.** Any launcher entry that starts an `.AppImage` is adopted and tagged `EXTERNAL`, so apps put there by another launcher are listed too. You can open, configure and uninstall them like the rest. Uninstalling an external app deletes its file, so the confirmation asks "Delete the app?". StartAppImage does not update them unless you give them an update source.
 - **Bar icon (optional).** Switch on "Bar icon" in the settings window (or `setup --bar-icon true`) for an icon on the Omarchy bar that opens the manager and lights up when an update is waiting.
 - **Move and resize.** Drag the top strip to move the window and the bottom-right corner to resize it. It reopens where you left it; double-click the corner to go back to the default. Remembering size and position are two switches under **Window** in the settings window (`setup --remember-size false`, `--remember-position false`).

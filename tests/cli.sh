@@ -6,6 +6,11 @@
 #   tests/cli.sh add remove   only tests whose name contains one of the words
 set -uo pipefail
 
+# A git hook (pre-commit runs these tests) exports GIT_DIR and friends: left set, the git commands of a test would write to this
+# repository instead of their scratch one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CLI="$ROOT/bin/startappimage"
 SCRATCH=$(mktemp -d)
@@ -49,6 +54,10 @@ fake_appimage() {
   [[ -z ${FAKE_ENTRY:-} ]] || printf '%s\n' "$FAKE_ENTRY" >>"$src/demo.desktop"
   if [[ $ext == link:* ]]; then ln -s "${ext#link:}" "$src/demo.png"
   elif [[ $ext == svg ]]; then printf '<svg/>' >"$src/demo.svg"; else printf 'png' >"$src/demo.png"; fi
+  if [[ -n ${FAKE_ENTRY_LINK:-} ]]; then # the entry lives elsewhere, and the top-level file is a link to it
+    mkdir -p "$src/usr/share/applications"; mv "$src/demo.desktop" "$src/usr/share/applications/"
+    ln -s "${FAKE_ENTRY_LINK}" "$src/demo.desktop"
+  fi
   mksquashfs "$src" "$sq" -noappend -quiet >/dev/null
   { printf '\177ELF'; head -c 36 /dev/zero; printf '\100\0\0\0\0\0\0\0'; head -c 10 /dev/zero; printf '\100\0'; head -c 4 /dev/zero; cat "$sq"; } >"$1"
   chmod +x "$1"
@@ -295,7 +304,7 @@ fake_release() {
 out=""
 while (( \$# )); do [[ \$1 != -o ]] || out=\$2; shift; done
 if [[ -n \$out ]]; then cp "$2" "\$out"
-else echo '{"tag_name":"$1","assets":[{"name":"Demo.AppImage","browser_download_url":"https://example.invalid/Demo.AppImage"}]}'; fi
+else printf '%s\\n200' '{"tag_name":"$1","assets":[{"name":"Demo.AppImage","browser_download_url":"https://example.invalid/Demo.AppImage"}]}'; fi
 STUB
   chmod +x "$HOME/stubs/curl"
   PATH="$HOME/stubs:$PATH"
@@ -331,6 +340,153 @@ t_update_finishes_when_the_new_version_cannot_be_read() {
   update_demo "$HOME/Downloads/New.AppImage"; ok
   has "$OUT" "Done." "update output"
   has "$(<"$HOME/.local/share/startappimage/demo-app.env")" "VERSION=2.0" "manifest"
+}
+
+# --- github releases ----------------------------------------------------------
+# fake_prereleases FILE: a curl on PATH for a repository with only pre-releases. The newest holds no AppImage, releases/latest
+# is a 404, and every download is FILE.
+fake_prereleases() {
+  mkdir -p "$HOME/stubs"
+  cat >"$HOME/stubs/curl" <<STUB
+#!/usr/bin/env bash
+out="" url=""
+while (( \$# )); do case \$1 in -o) out=\$2; shift ;; http*|github.com/*) url=\$1 ;; esac; shift; done
+rel() { printf '{"tag_name":"%s","draft":false,"assets":[{"name":"%s","browser_download_url":"https://example.invalid/%s"}]}' "\$1" "\$2" "\$2"; }
+if [[ -n \$out ]]; then cp "$1" "\$out"; exit; fi
+case \$url in
+  */releases/latest) printf '{}\\n404' ;;
+  */releases\\?*) printf '[%s,%s,%s]\\n200' "\$(rel helper helper.tar.zst)" "\$(rel v2-test Demo.AppImage)" "\$(rel v1-test Demo.AppImage)" ;;
+  */releases/tags/v1-test) printf '%s\\n200' "\$(rel v1-test Demo.AppImage)" ;;
+  *) printf '{}\\n404' ;;
+esac
+STUB
+  chmod +x "$HOME/stubs/curl"
+  PATH="$HOME/stubs:$PATH"
+}
+
+# add_from LINK: install the fake repository's Demo App from LINK; sets $ENV_FILE.
+add_from() {
+  fake_appimage "$HOME/Downloads/Pre.AppImage" "Demo App" 2.0
+  fake_prereleases "$HOME/Downloads/Pre.AppImage"
+  ENV_FILE="$HOME/.local/share/startappimage/demo-app.env"
+  cli add "$1"
+}
+
+t_add_takes_the_newest_prerelease_with_an_appimage_when_there_is_no_stable_release() {
+  add_from https://github.com/owner/demo/releases; ok
+  has "$(<"$ENV_FILE")" "VERSION=v2-test" "manifest"
+  cli resolve owner/demo; eq "$(jqv '.ok')" true "ok"; eq "$(jqv '.tag')" v2-test "tag"
+}
+
+t_add_takes_the_release_a_tag_link_names_and_update_moves_on_from_it() {
+  add_from https://github.com/owner/demo/releases/tag/v1-test; ok
+  has "$(<"$ENV_FILE")" "VERSION=v1-test" "manifest"
+  has "$(<"$ENV_FILE")" "SOURCE=github:owner/demo" "manifest"
+  cli check; has "$OUT" "demo-app: v1-test -> v2-test" "check output"
+}
+
+t_add_takes_the_file_a_download_link_names() {
+  add_from https://github.com/owner/demo/releases/download/v1-test/Demo.AppImage; ok
+  has "$(<"$ENV_FILE")" "VERSION=v1-test" "manifest"
+  has "$(<"$ENV_FILE")" "SOURCE=github:owner/demo" "manifest"
+}
+
+t_add_refuses_a_link_that_climbs_out_of_the_repository_it_names() {
+  add_from https://github.com/trusted/app/releases/tag/../../../../evil/app/releases/tags/v1
+  refused "refusing a link"
+  cli add 'github.com/trusted/app/releases/download/x/%2e%2e/E.AppImage'
+  refused "refusing a link"
+}
+
+t_check_never_offers_an_older_version_than_the_one_installed() {
+  add_from https://github.com/owner/demo/releases/tag/v1-test; ok
+  sed -i 's/^VERSION=.*/VERSION=v3-beta/' "$ENV_FILE"
+  cli check; eq "$OUT" "" "check output"
+}
+
+t_add_says_so_when_the_tag_does_not_exist() {
+  add_from https://github.com/owner/demo/releases/tag/nope
+  refused "could not read the release nope"
+}
+
+# --- linked desktop entry ------------------------------------------------------
+t_add_reads_a_desktop_entry_that_is_a_link_into_the_image() {
+  FAKE_ENTRY_LINK=usr/share/applications/demo.desktop fake_appimage "$HOME/Downloads/Demo.AppImage" "Demo App" 1.2
+  cli add "$HOME/Downloads/Demo.AppImage"; ok
+  has "$OUT" "Installed Demo App (demo-app)" "add output"
+}
+
+t_add_refuses_a_desktop_entry_that_links_outside_the_image() {
+  printf '[Desktop Entry]\nName=Outside\n' >"$HOME/outside.desktop"
+  FAKE_ENTRY_LINK="$HOME/outside.desktop" fake_appimage "$HOME/Downloads/Demo.AppImage" "Demo App" 1.2
+  cli add "$HOME/Downloads/Demo.AppImage"
+  refused "no .desktop file"
+}
+
+# --- dependencies --------------------------------------------------------------
+# hide_command NAME: a PATH holding every system command but NAME.
+hide_command() {
+  mkdir -p "$HOME/path"
+  ln -s /usr/bin/* "$HOME/path/" 2>/dev/null
+  rm -f "$HOME/path/$1"
+  export PATH="$HOME/path:$HOME/path"
+}
+
+t_deps_lists_nothing_when_all_is_there() {
+  touch "$HOME/libfuse"; STARTAPPIMAGE_LIBFUSE="$HOME/libfuse" cli deps; ok
+  eq "$OUT" "" "missing packages"
+}
+
+t_deps_names_the_packages_that_are_missing() {
+  hide_command unsquashfs
+  STARTAPPIMAGE_LIBFUSE="$HOME/none" cli deps; ok
+  eq "$OUT" $'squashfs-tools\nfuse2' "missing packages"
+}
+
+t_deps_install_hands_the_missing_packages_to_the_package_helper() {
+  hide_command unsquashfs
+  printf '#!/usr/bin/env bash\necho "pkg-add $*"\n' >"$HOME/path/omarchy-pkg-add.new"
+  chmod +x "$HOME/path/omarchy-pkg-add.new"; mv -f "$HOME/path/omarchy-pkg-add.new" "$HOME/path/omarchy-pkg-add"
+  touch "$HOME/libfuse"; STARTAPPIMAGE_LIBFUSE="$HOME/libfuse" cli deps --install; ok
+  has "$OUT" "pkg-add squashfs-tools" "install output"
+}
+
+t_a_missing_tool_is_named_with_its_package() {
+  fake_appimage "$HOME/Downloads/Demo.AppImage" "Demo App" 1.2
+  hide_command unsquashfs
+  cli add "$HOME/Downloads/Demo.AppImage"
+  refused "sudo pacman -S squashfs-tools"
+}
+
+# --- self update ----------------------------------------------------------------
+# fake_self TAG: a checkout of "the plugin" one commit behind the TAG on its origin, with an unreleased commit after the tag,
+# and GitHub saying TAG is the latest release.
+fake_self() {
+  local o="$HOME/origin" g=(git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main)
+  "${g[@]}" init -q "$o"
+  step_to() { printf '{"version":"%s"}' "$1" >"$o/manifest.json"; "${g[@]}" -C "$o" add -A; "${g[@]}" -C "$o" commit -qm "$1"; }
+  step_to 1.0.0; git clone -q "$o" "$HOME/plugin"
+  step_to 2.0.0; "${g[@]}" -C "$o" tag v2.0.0
+  step_to unreleased
+  export STARTAPPIMAGE_PLUGIN_DIR="$HOME/plugin"
+  fake_release "$1" /dev/null
+  printf '#!/usr/bin/env bash\n' >"$HOME/stubs/omarchy-shell"; printf '#!/usr/bin/env bash\n' >"$HOME/stubs/omarchy-plugin-validate"
+  chmod +x "$HOME/stubs/omarchy-shell" "$HOME/stubs/omarchy-plugin-validate"
+}
+
+t_self_update_installs_the_release_and_nothing_after_it() {
+  fake_self v2.0.0
+  cli self-update --check --json; ok; eq "$(jqv '.available')" true "available"
+  cli self-update; ok
+  eq "$(jq -r .version "$HOME/plugin/manifest.json")" 2.0.0 "installed version"
+  unset STARTAPPIMAGE_PLUGIN_DIR
+}
+
+t_self_update_leaves_a_newer_checkout_alone() {
+  fake_self v0.0.1
+  cli self-update; ok; has "$OUT" "is up to date" "output"
+  eq "$(jq -r .version "$HOME/plugin/manifest.json")" 1.0.0 "installed version"
+  unset STARTAPPIMAGE_PLUGIN_DIR
 }
 
 # --- remove -------------------------------------------------------------------
@@ -543,6 +699,15 @@ t_every_qml_text_item_is_plain_text() {
     bad=$(grep -n -A1 -E '^\s*Text \{$' "$f" | grep -E '^[0-9]+-' | grep -v 'textFormat: Text.PlainText' || true)
     [[ -z $bad ]] || fail "$(basename "$f"): a Text without textFormat: Text.PlainText right after it"
   done
+}
+
+t_info_without_unsquashfs_says_which_package_to_install() {
+  fake_appimage "$HOME/Downloads/Demo.AppImage" "Demo App" 1.2
+  mkdir "$SCRATCH/nobin"
+  local t; for t in head realpath dirname basename cat mktemp rm date sed grep jq readlink od tr; do ln -s "$(command -v "$t")" "$SCRATCH/nobin/$t"; done
+  OUT=$(PATH="$SCRATCH/nobin" "$BASH" "$CLI" info "$HOME/Downloads/Demo.AppImage" 2>"$SCRATCH/err"); CODE=$?
+  ERR=$(<"$SCRATCH/err")
+  refused "sudo pacman -S squashfs-tools"
 }
 
 t_info_never_runs_the_file() {

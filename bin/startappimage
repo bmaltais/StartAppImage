@@ -22,6 +22,7 @@ BIN_DIR="$HOME/.local/bin"
 SVG_ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 DB_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/startappimage"
 PLUGIN_ID="io.github.bmaltais.startappimage"
+SELF_REPO="bmaltais/StartAppImage"
 
 # With --json (add, set) a failure is one JSON line on stdout, {ok:false, field, error}; field names the setting it was
 # about ("source", "dir", ...) or is empty. DIE_FIELD=source die "..." sets it. Otherwise it is a line on stderr.
@@ -40,7 +41,33 @@ expand_dir() { local p=${1/#\~/$HOME}; printf '%s' "${p%/}"; }
 inside_home() { [[ $1 == "$HOME"/* ]]; }
 # Progress for a person: stdout, or stderr when stdout is reserved for the JSON result.
 say() { if [[ $JSON_RESULT == 1 ]]; then echo "$*" >&2; else echo "$*"; fi; }
-need() { command -v "$1" >/dev/null || die "missing dependency: $1"; }
+pkg_of() { case $1 in unsquashfs) echo squashfs-tools ;; xdg-mime) echo xdg-utils ;; *) echo "$1" ;; esac; }
+need() {
+  command -v "$1" >/dev/null || die "missing dependency: $1. Install it with: sudo pacman -S $(pkg_of "$1") (or press Install in StartAppImage's settings)"
+}
+
+# missing_packages: the packages to install, one per line. libfuse 2 is what most AppImages need in order to start.
+missing_packages() {
+  local c
+  for c in curl jq unsquashfs xdg-mime; do command -v "$c" >/dev/null || pkg_of "$c"; done
+  [[ -e ${STARTAPPIMAGE_LIBFUSE:-/usr/lib/libfuse.so.2} ]] || echo fuse2
+}
+
+# deps [--install]: list what is missing, or install it. Installing asks for a password, so it needs a terminal.
+cmd_deps() {
+  local -a missing
+  mapfile -t missing < <(missing_packages)
+  if [[ ${1:-} != --install ]]; then
+    [[ ${#missing[@]} -eq 0 ]] || printf '%s\n' "${missing[@]}"
+    return 0
+  fi
+  if [[ ${#missing[@]} -eq 0 ]]; then echo "Everything StartAppImage needs is installed."; return 0; fi
+  echo "Installing: ${missing[*]}"
+  if command -v omarchy-pkg-add >/dev/null; then omarchy-pkg-add "${missing[@]}"
+  elif command -v pacman >/dev/null; then sudo pacman -S --needed "${missing[@]}"
+  else die "install these packages with your package manager: ${missing[*]}"
+  fi
+}
 
 usage() {
   cat <<EOF
@@ -73,6 +100,8 @@ Usage: startappimage <command> [args]
                                             Switch each piece of integration on or off (B is true|false)
   register                                  Same as: setup --launcher true --handler true
   unregister                                Switch all three off (installed apps are left alone)
+  deps [--install]                          List the packages StartAppImage is missing, or install them
+  self-update [--check] [--json]            Update StartAppImage itself to its latest release
   help                                      Show this help
 EOF
 }
@@ -196,18 +225,44 @@ gh_repo() { # "github:o/r", a github.com URL (releases page included) or "o/r" -
 }
 
 gh_pick() { # release JSON on stdin -> "tag<TAB>asset_url", the AppImage built for this CPU
-  jq -r --arg a "$(uname -m)" '
+  jq -r --arg a "$(uname -m)" --arg w "${GH_WANT:-}" '
     def tokens: {x86_64:"x86_64|amd64|x64", aarch64:"aarch64|arm64", armv7l:"armv7|armhf|arm32", i686:"i[3-6]86|x86_32"};
     def any: "x86_64|amd64|aarch64|arm64|armv7|armhf|i[3-6]86|riscv|ppc64";
     .tag_name as $t
     | [.assets[] | select(.name | test("\\.AppImage$"; "i"))] as $all
-    | ($all | map(select(.name | test((tokens[$a] // $a); "i"))) | first)
+    | def shape: gsub("[0-9]+"; "");
+      ($all | map(select($w != "" and (.name | shape) == ($w | shape))) | first)
+      // ($all | map(select(.name | test((tokens[$a] // $a); "i"))) | first)
       // ($all | map(select(.name | test(any; "i") | not)) | first) as $x
     | "\($t)\t\($x.browser_download_url // "")"'
 }
 
-gh_latest() { # owner/repo -> "tag<TAB>asset_url"
-  curl -fsSL "https://api.github.com/repos/$1/releases/latest" | gh_pick
+gh_get() { # API path under /repos/ -> the body, then the HTTP code on the last line; fails when GitHub cannot be reached
+  curl -sS --max-time 15 -w '\n%{http_code}' "https://api.github.com/repos/$1" 2>/dev/null
+}
+
+# gh_release owner/repo [tag]: like gh_get, for one release: that tag, else the latest stable one, else (a repo with only
+# pre-releases, which releases/latest answers with 404) the newest one with an AppImage for this CPU.
+gh_release() {
+  local body list rel pick=""
+  if [[ -n ${2:-} ]]; then gh_get "$1/releases/tags/$2"; return; fi
+  body=$(gh_get "$1/releases/latest") || return 1
+  [[ ${body##*$'\n'} == 404 ]] || { printf '%s' "$body"; return 0; }
+  list=$(gh_get "$1/releases?per_page=30") || return 1
+  [[ ${list##*$'\n'} == 200 ]] || { printf '%s' "$list"; return 0; }
+  list=$(jq -c '.[] | select(.draft | not)' <<<"${list%$'\n'*}")
+  [[ -n $list ]] || { printf '%s' "$body"; return 0; }
+  while IFS= read -r rel; do
+    [[ $(gh_pick <<<"$rel") == *$'\t' ]] || { pick=$rel; break; }
+  done <<<"$list"
+  printf '%s\n200' "${pick:-${list%%$'\n'*}}" # none has one: the newest, so the caller can say what it holds
+}
+
+gh_latest() { # owner/repo [tag] -> "tag<TAB>asset_url"
+  local body
+  body=$(gh_release "$@") || return 1
+  [[ ${body##*$'\n'} == 200 ]] || return 1
+  gh_pick <<<"${body%$'\n'*}"
 }
 
 # resolve <link|owner/repo>: JSON for the UI. {ok, repo, tag, asset, kind, error}
@@ -219,7 +274,7 @@ cmd_resolve() {
   res() { jq -n --argjson ok "$1" --arg repo "$repo" --arg tag "${tag:-}" --arg asset "$(basename "${url:-}")" --arg kind "${2:-}" --arg error "${3:-}" \
     '{ok:$ok, repo:$repo, tag:$tag, asset:$asset, kind:$kind, error:$error}'; }
   if [[ ! $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then res false invalid "Use a GitHub link or owner/repo"; return 0; fi
-  body=$(curl -sS --max-time 15 -w '\n%{http_code}' "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null) || { res false network "Could not reach GitHub"; return 0; }
+  body=$(gh_release "$repo") || { res false network "Could not reach GitHub"; return 0; }
   code=${body##*$'\n'}; body=${body%$'\n'*}
   case $code in
     200) ;;
@@ -232,6 +287,41 @@ cmd_resolve() {
     res false noasset "The latest release has no AppImage for $(uname -m)${assets:+ (found: $assets)}"; return 0
   fi
   res true
+}
+
+# --- self update ----------------------------------------------------------------
+# self-update [--check [--json]]: compare this plugin's version with its latest release; without --check, update to it.
+# Not `omarchy plugin update`, which takes whatever the default branch holds: this fast-forwards the checkout to the release's
+# tag, then validates it and reloads the shell's plugins as that command does. A copy that is not a git checkout is never offered one.
+cmd_self_update() {
+  need jq; need curl
+  local check=0 json=0 a current latest="" body available=false
+  for a in "$@"; do
+    case $a in --check) check=1 ;; --json) json=1 ;; *) die "self-update: unknown option $a" ;; esac
+  done
+  local dir=${STARTAPPIMAGE_PLUGIN_DIR:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")}
+  current=$(jq -r .version "$dir/manifest.json")
+  body=$(gh_get "$SELF_REPO/releases/latest") || die "could not reach GitHub"
+  [[ ${body##*$'\n'} == 200 ]] || die "GitHub answered ${body##*$'\n'}, try again later"
+  latest=$(jq -r .tag_name <<<"${body%$'\n'*}"); latest=${latest#v}
+  [[ ! -e $dir/.git ]] || ! newer_or_other "$current" "$latest" || available=true
+  if (( json )); then
+    jq -nc --arg current "$current" --arg latest "$latest" --argjson available "$available" '{current:$current, latest:$latest, available:$available}'
+  elif [[ ! -e $dir/.git ]]; then die "this copy is not a git checkout: update it the way you installed it"
+  elif [[ $available == false ]]; then echo "StartAppImage $current is up to date."
+  elif (( check )); then echo "StartAppImage $current -> $latest"
+  else
+    echo "Updating StartAppImage $current -> $latest"
+    git -C "$dir" fetch --quiet origin "refs/tags/v$latest" || die "could not fetch v$latest from the checkout's origin"
+    local before; before=$(git -C "$dir" rev-parse HEAD)
+    git -C "$dir" merge --ff-only --quiet FETCH_HEAD || die "cannot fast-forward $dir: it has changes of its own"
+    if command -v omarchy-plugin-validate >/dev/null && ! omarchy-plugin-validate "$dir"; then
+      git -C "$dir" reset --quiet --keep "$before"
+      die "v$latest failed validation, so it was rolled back"
+    fi
+    if command -v omarchy-shell >/dev/null; then omarchy-shell shell reloadPlugins >/dev/null || true; fi
+    echo "Updated StartAppImage to $latest."
+  fi
 }
 
 # --- metadata ------------------------------------------------------------------
@@ -258,8 +348,12 @@ extract_meta() {
   off=$(squash_offset "$file") || die "not a valid AppImage (no squashfs payload)"
   # Pull out only the metadata: a full extraction of a 300 MB app is slow.
   unsq() { unsquashfs -o "$off" -n -f -d "$root" "$file" "$@" >/dev/null 2>&1 || true; }
-  unsq '*.desktop' '.DirIcon'
+  # The top-level .desktop file is often a link into usr/share/applications.
+  unsq '*.desktop' '.DirIcon' 'usr/share/applications/*.desktop'
   desktop=$(find "$root" -maxdepth 1 -name '*.desktop' 2>/dev/null | head -n1 || true)
+  # Like the icon below: a link must not make us read a file outside the extraction root.
+  [[ -z $desktop ]] || desktop=$(readlink -f "$desktop" 2>/dev/null || true)
+  [[ $desktop == "$(readlink -f "$root")"/* && -f $desktop ]] || desktop=""
   [[ -n "$desktop" ]] || die "not a valid AppImage (no .desktop file)"
   M_NAME=$fallback M_COMMENT="" M_CATS="Utility;" M_ICON="" M_VERSION="" M_WMCLASS=""
   if [[ -n "$desktop" ]]; then
@@ -326,15 +420,35 @@ cmd_add() {
   dest=$(expand_dir "$dest")
   inside_home "$dest" || DIE_FIELD=dir die "the install folder must be inside your home directory: $dest"
   need curl
-  local src="$1" name="${2:-}" explicit="${2:-}" tmp file version="local" source_rec="local"
+  local src="$1" name="${2:-}" explicit="${2:-}" tmp file version="local" source_rec="local" asset=""
+  case "$src" in
+    github:*|https://github.com/*|http://github.com/*|github.com/*)
+      # curl folds "..": a link could name one repository and fetch from another.
+      [[ /${src,,}/ != */../* && ${src,,} != *%2e* && ${src,,} != *%2f* ]] || die "refusing a link with '..' or an encoded dot or slash in it: $src" ;;
+  esac
+  case "$src" in
+    http://github.com/*) src="https://${src#http://}" ;;
+    github.com/*) src="https://$src" ;;
+  esac
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
 
   case "$src" in
+    https://github.com/*/releases/download/*)
+      # A link to one file of a release: that file, updated from the repository's releases.
+      file="$tmp/download.AppImage"; say "Downloading $src"
+      curl -fL --proto '=https' --progress-bar -o "$file" "$src" || die "could not download $src"
+      version=${src#*/releases/download/}; version=${version%%/*}; version=$(printf '%b' "${version//\%/\\x}")
+      asset=${src%%[?#]*}; asset=${asset##*/}
+      source_rec="github:$(gh_repo "$src")"
+      [[ -n "$name" ]] || name=$(basename "${src%%\?*}" .AppImage) ;;
     github:*|https://github.com/*|http://github.com/*|github.com/*)
       need jq
-      local repo tag url; repo=$(gh_repo "$src")
-      IFS=$'\t' read -r tag url < <(gh_latest "$repo")
-      [[ -n "$url" ]] || die "no AppImage asset in latest release of $repo"
+      local repo tag="" url="" want="" what="latest release"; repo=$(gh_repo "$src")
+      if [[ $src == */releases/tag/* ]]; then
+        want=${src#*/releases/tag/}; want=${want%%[?#]*}; want=${want%/}; what="release $want"
+      fi
+      IFS=$'\t' read -r tag url < <(gh_latest "$repo" "$want") || die "could not read the $what of $repo from GitHub"
+      [[ -n "$url" ]] || die "no AppImage asset in $what of $repo"
       file="$tmp/download.AppImage"; say "Downloading $url"
       curl -fL --progress-bar -o "$file" "$url"
       version=$tag; source_rec="github:$repo"
@@ -382,7 +496,7 @@ Terminal=false
 X-StartAppImage=$id
 EOF
   [[ -z $M_WMCLASS ]] || desktop_set "$(rec_launcher "$id")" StartupWMClass "$M_WMCLASS"
-  db_write "$id" "$display" "$source_rec" "$version" "EXEC=$dest/$id.AppImage"
+  db_write "$id" "$display" "$source_rec" "$version" "EXEC=$dest/$id.AppImage" ${asset:+"ASSET=$asset"}
   [[ $remember -eq 0 ]] || cfg_set INSTALL_DIR "$dest"
   refresh_desktop_db
   if [[ $JSON_RESULT == 1 ]]; then jq -nc --arg id "$id" --arg name "$display" '{ok:true, id:$id, name:$name}'
@@ -559,6 +673,15 @@ cmd_list() {
 }
 
 # --- check / update ------------------------------------------------------------
+# newer_or_other CURRENT TAG: is TAG an update? Any different tag is, except an older version number: a pre-release installed
+# on purpose must not be "updated" back to the last stable one. "~" sorts 1.0-rc1 before 1.0.
+newer_or_other() {
+  local a=${1#v} b=${2#v}
+  [[ $a != "$b" ]] || return 1
+  [[ $a == [0-9]* && $b == [0-9]* ]] || return 0
+  [[ $(printf '%s\n' "${a//-/\~}" "${b//-/\~}" | sort -V | tail -n1) == "${b//-/\~}" ]]
+}
+
 # Prints "id<TAB>current<TAB>latest<TAB>url" for each updatable app.
 pending_updates() {
   need jq; shopt -s nullglob
@@ -566,8 +689,8 @@ pending_updates() {
   for f in "$DB_DIR"/"${1:-}"*.env; do
     id=$(basename "$f" .env); [[ -z "${1:-}" || $id == "$1" ]] || continue
     src=$(db_get "$id" SOURCE); [[ $src == github:* ]] || continue
-    IFS=$'\t' read -r tag url < <(gh_latest "$(gh_repo "$src")") || continue
-    [[ -n "$url" && "${tag#v}" != "$(db_get "$id" VERSION | sed 's/^v//')" ]] && printf '%s\t%s\t%s\t%s\n' "$id" "$(db_get "$id" VERSION)" "$tag" "$url"
+    IFS=$'\t' read -r tag url < <(GH_WANT=$(db_get "$id" ASSET) gh_latest "$(gh_repo "$src")") || continue
+    [[ -n "$url" ]] && newer_or_other "$(db_get "$id" VERSION)" "$tag" && printf '%s\t%s\t%s\t%s\n' "$id" "$(db_get "$id" VERSION)" "$tag" "$url"
   done
   return 0
 }
@@ -892,6 +1015,8 @@ case "${1:-help}" in
   set) shift; cmd_set "$@" ;;
   run) shift; cmd_run "$@" ;;
   integration) cmd_integration ;;
+  deps) shift; cmd_deps "$@" ;;
+  self-update) shift; cmd_self_update "$@" ;;
   setup) shift; cmd_setup "$@" ;;
   register) cmd_register ;;
   unregister) cmd_unregister ;;
