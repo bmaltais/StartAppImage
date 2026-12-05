@@ -167,7 +167,7 @@ Item {
     selfProc.running = true
   }
 
-  // In a terminal: installing asks for a password, and updating reloads this plugin, so neither can be a child of it.
+  // In a terminal: installing asks for a password, and updating restarts the shell, so neither can be a child of it.
   function inTerminal(args) {
     Quickshell.execDetached(["omarchy-launch-floating-terminal-with-presentation",
       "'" + root.cli.replace(/'/g, "'\\''") + "' " + args])

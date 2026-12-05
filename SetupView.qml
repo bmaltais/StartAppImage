@@ -30,7 +30,7 @@ SettingsWindow {
   readonly property var selfFields: !view.svc.self.current ? [] : [
     view.svc.self.available
       ? { key: "self", type: "action", label: "StartAppImage " + view.svc.self.latest + " is available", button: "Update",
-          hint: "You have " + view.svc.self.current + ". Update opens a terminal and reloads the plugin." }
+          hint: "You have " + view.svc.self.current + ". Update opens a terminal and restarts the Omarchy shell." }
       : { key: "self", type: "info", label: "StartAppImage " + view.svc.self.current, hint: "This is the latest release." }
   ]
 

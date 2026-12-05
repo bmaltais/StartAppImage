@@ -292,7 +292,7 @@ cmd_resolve() {
 # --- self update ----------------------------------------------------------------
 # self-update [--check [--json]]: compare this plugin's version with its latest release; without --check, update to it.
 # Not `omarchy plugin update`, which takes whatever the default branch holds: this fast-forwards the checkout to the release's
-# tag, then validates it and reloads the shell's plugins as that command does. A copy that is not a git checkout is never offered one.
+# tag, validates it and restarts the shell. A copy that is not a git checkout is never offered one.
 cmd_self_update() {
   need jq; need curl
   local check=0 json=0 a current latest="" body available=false
@@ -319,8 +319,12 @@ cmd_self_update() {
       git -C "$dir" reset --quiet --keep "$before"
       die "v$latest failed validation, so it was rolled back"
     fi
-    if command -v omarchy-shell >/dev/null; then omarchy-shell shell reloadPlugins >/dev/null || true; fi
     echo "Updated StartAppImage to $latest."
+    # A restart, not `shell reloadPlugins`: that keeps the QML already loaded, so the old windows would stay.
+    if command -v omarchy-restart-shell >/dev/null; then
+      echo "Restarting the Omarchy shell..."
+      omarchy-restart-shell || echo "The shell was not restarted: run 'omarchy restart shell' to see the new version."
+    fi
   fi
 }
 
