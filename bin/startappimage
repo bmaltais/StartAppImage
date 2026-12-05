@@ -206,8 +206,32 @@ gh_pick() { # release JSON on stdin -> "tag<TAB>asset_url", the AppImage built f
     | "\($t)\t\($x.browser_download_url // "")"'
 }
 
-gh_latest() { # owner/repo -> "tag<TAB>asset_url"
-  curl -fsSL "https://api.github.com/repos/$1/releases/latest" | gh_pick
+gh_get() { # API path under /repos/ -> the body, then the HTTP code on the last line; fails when GitHub cannot be reached
+  curl -sS --max-time 15 -w '\n%{http_code}' "https://api.github.com/repos/$1" 2>/dev/null
+}
+
+# gh_release owner/repo [tag]: like gh_get, for one release: that tag, else the latest stable one, else (a repo with only
+# pre-releases, which releases/latest answers with 404) the newest one with an AppImage for this CPU.
+gh_release() {
+  local body list rel pick=""
+  if [[ -n ${2:-} ]]; then gh_get "$1/releases/tags/$2"; return; fi
+  body=$(gh_get "$1/releases/latest") || return 1
+  [[ ${body##*$'\n'} == 404 ]] || { printf '%s' "$body"; return 0; }
+  list=$(gh_get "$1/releases?per_page=30") || return 1
+  [[ ${list##*$'\n'} == 200 ]] || { printf '%s' "$list"; return 0; }
+  list=$(jq -c '.[] | select(.draft | not)' <<<"${list%$'\n'*}")
+  [[ -n $list ]] || { printf '%s' "$body"; return 0; }
+  while IFS= read -r rel; do
+    [[ $(gh_pick <<<"$rel") == *$'\t' ]] || { pick=$rel; break; }
+  done <<<"$list"
+  printf '%s\n200' "${pick:-${list%%$'\n'*}}" # none has one: the newest, so the caller can say what it holds
+}
+
+gh_latest() { # owner/repo [tag] -> "tag<TAB>asset_url"
+  local body
+  body=$(gh_release "$@") || return 1
+  [[ ${body##*$'\n'} == 200 ]] || return 1
+  gh_pick <<<"${body%$'\n'*}"
 }
 
 # resolve <link|owner/repo>: JSON for the UI. {ok, repo, tag, asset, kind, error}
@@ -219,7 +243,7 @@ cmd_resolve() {
   res() { jq -n --argjson ok "$1" --arg repo "$repo" --arg tag "${tag:-}" --arg asset "$(basename "${url:-}")" --arg kind "${2:-}" --arg error "${3:-}" \
     '{ok:$ok, repo:$repo, tag:$tag, asset:$asset, kind:$kind, error:$error}'; }
   if [[ ! $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then res false invalid "Use a GitHub link or owner/repo"; return 0; fi
-  body=$(curl -sS --max-time 15 -w '\n%{http_code}' "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null) || { res false network "Could not reach GitHub"; return 0; }
+  body=$(gh_release "$repo") || { res false network "Could not reach GitHub"; return 0; }
   code=${body##*$'\n'}; body=${body%$'\n'*}
   case $code in
     200) ;;
@@ -258,8 +282,12 @@ extract_meta() {
   off=$(squash_offset "$file") || die "not a valid AppImage (no squashfs payload)"
   # Pull out only the metadata: a full extraction of a 300 MB app is slow.
   unsq() { unsquashfs -o "$off" -n -f -d "$root" "$file" "$@" >/dev/null 2>&1 || true; }
-  unsq '*.desktop' '.DirIcon'
+  # The top-level .desktop file is often a link into usr/share/applications.
+  unsq '*.desktop' '.DirIcon' 'usr/share/applications/*.desktop'
   desktop=$(find "$root" -maxdepth 1 -name '*.desktop' 2>/dev/null | head -n1 || true)
+  # Like the icon below: a link must not make us read a file outside the extraction root.
+  [[ -z $desktop ]] || desktop=$(readlink -f "$desktop" 2>/dev/null || true)
+  [[ $desktop == "$(readlink -f "$root")"/* && -f $desktop ]] || desktop=""
   [[ -n "$desktop" ]] || die "not a valid AppImage (no .desktop file)"
   M_NAME=$fallback M_COMMENT="" M_CATS="Utility;" M_ICON="" M_VERSION="" M_WMCLASS=""
   if [[ -n "$desktop" ]]; then
@@ -330,11 +358,21 @@ cmd_add() {
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
 
   case "$src" in
+    https://github.com/*/releases/download/*|http://github.com/*/releases/download/*|github.com/*/releases/download/*)
+      # A link to one file of a release: that file, updated from the repository's releases.
+      file="$tmp/download.AppImage"; say "Downloading $src"
+      curl -fL --progress-bar -o "$file" "$src" || die "could not download $src"
+      version=${src#*/releases/download/}; version=${version%%/*}
+      source_rec="github:$(gh_repo "$src")"
+      [[ -n "$name" ]] || name=$(basename "${src%%\?*}" .AppImage) ;;
     github:*|https://github.com/*|http://github.com/*|github.com/*)
       need jq
-      local repo tag url; repo=$(gh_repo "$src")
-      IFS=$'\t' read -r tag url < <(gh_latest "$repo")
-      [[ -n "$url" ]] || die "no AppImage asset in latest release of $repo"
+      local repo tag="" url="" want="" what="latest release"; repo=$(gh_repo "$src")
+      if [[ $src == */releases/tag/* ]]; then
+        want=${src#*/releases/tag/}; want=${want%%[?#]*}; want=${want%/}; what="release $want"
+      fi
+      IFS=$'\t' read -r tag url < <(gh_latest "$repo" "$want") || die "could not read the $what of $repo from GitHub"
+      [[ -n "$url" ]] || die "no AppImage asset in $what of $repo"
       file="$tmp/download.AppImage"; say "Downloading $url"
       curl -fL --progress-bar -o "$file" "$url"
       version=$tag; source_rec="github:$repo"
