@@ -6,6 +6,11 @@
 #   tests/cli.sh add remove   only tests whose name contains one of the words
 set -uo pipefail
 
+# A git hook (pre-commit runs these tests) exports GIT_DIR and friends: left set, the git commands of a test would write to this
+# repository instead of their scratch one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 CLI="$ROOT/bin/startappimage"
 SCRATCH=$(mktemp -d)
@@ -386,6 +391,19 @@ t_add_takes_the_file_a_download_link_names() {
   has "$(<"$ENV_FILE")" "SOURCE=github:owner/demo" "manifest"
 }
 
+t_add_refuses_a_link_that_climbs_out_of_the_repository_it_names() {
+  add_from https://github.com/trusted/app/releases/tag/../../../../evil/app/releases/tags/v1
+  refused "refusing a link"
+  cli add 'github.com/trusted/app/releases/download/x/%2e%2e/E.AppImage'
+  refused "refusing a link"
+}
+
+t_check_never_offers_an_older_version_than_the_one_installed() {
+  add_from https://github.com/owner/demo/releases/tag/v1-test; ok
+  sed -i 's/^VERSION=.*/VERSION=v3-beta/' "$ENV_FILE"
+  cli check; eq "$OUT" "" "check output"
+}
+
 t_add_says_so_when_the_tag_does_not_exist() {
   add_from https://github.com/owner/demo/releases/tag/nope
   refused "could not read the release nope"
@@ -441,23 +459,34 @@ t_a_missing_tool_is_named_with_its_package() {
 }
 
 # --- self update ----------------------------------------------------------------
-# fake_self TAG: GitHub says TAG is the latest release, and omarchy-plugin-update records how it was called.
+# fake_self TAG: a checkout of "the plugin" one commit behind the TAG on its origin, with an unreleased commit after the tag,
+# and GitHub saying TAG is the latest release.
 fake_self() {
+  local o="$HOME/origin" g=(git -c user.name=t -c user.email=t@example.invalid -c init.defaultBranch=main)
+  "${g[@]}" init -q "$o"
+  step_to() { printf '{"version":"%s"}' "$1" >"$o/manifest.json"; "${g[@]}" -C "$o" add -A; "${g[@]}" -C "$o" commit -qm "$1"; }
+  step_to 1.0.0; git clone -q "$o" "$HOME/plugin"
+  step_to 2.0.0; "${g[@]}" -C "$o" tag v2.0.0
+  step_to unreleased
+  export STARTAPPIMAGE_PLUGIN_DIR="$HOME/plugin"
   fake_release "$1" /dev/null
-  printf '#!/usr/bin/env bash\necho "plugin-update $*"\n' >"$HOME/stubs/omarchy-plugin-update"
-  chmod +x "$HOME/stubs/omarchy-plugin-update"
+  printf '#!/usr/bin/env bash\n' >"$HOME/stubs/omarchy-shell"; printf '#!/usr/bin/env bash\n' >"$HOME/stubs/omarchy-plugin-validate"
+  chmod +x "$HOME/stubs/omarchy-shell" "$HOME/stubs/omarchy-plugin-validate"
 }
 
-t_self_update_updates_the_plugin_when_the_release_is_newer() {
-  fake_self v999.0.0
-  cli self-update --check --json; ok; eq "$(jqv '.available')" true "available"; eq "$(jqv '.latest')" 999.0.0 "latest"
-  cli self-update; ok; has "$OUT" "plugin-update io.github.bmaltais.startappimage --yes" "output"
+t_self_update_installs_the_release_and_nothing_after_it() {
+  fake_self v2.0.0
+  cli self-update --check --json; ok; eq "$(jqv '.available')" true "available"
+  cli self-update; ok
+  eq "$(jq -r .version "$HOME/plugin/manifest.json")" 2.0.0 "installed version"
+  unset STARTAPPIMAGE_PLUGIN_DIR
 }
 
-t_self_update_leaves_a_current_or_newer_checkout_alone() {
+t_self_update_leaves_a_newer_checkout_alone() {
   fake_self v0.0.1
   cli self-update; ok; has "$OUT" "is up to date" "output"
-  [[ $OUT != *plugin-update* ]] || fail "it must not update"
+  eq "$(jq -r .version "$HOME/plugin/manifest.json")" 1.0.0 "installed version"
+  unset STARTAPPIMAGE_PLUGIN_DIR
 }
 
 # --- remove -------------------------------------------------------------------
