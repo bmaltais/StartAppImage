@@ -470,14 +470,15 @@ fake_self() {
   step_to unreleased
   export STARTAPPIMAGE_PLUGIN_DIR="$HOME/plugin"
   fake_release "$1" /dev/null
-  printf '#!/usr/bin/env bash\n' >"$HOME/stubs/omarchy-shell"; printf '#!/usr/bin/env bash\n' >"$HOME/stubs/omarchy-plugin-validate"
-  chmod +x "$HOME/stubs/omarchy-shell" "$HOME/stubs/omarchy-plugin-validate"
+  printf '#!/usr/bin/env bash\necho restarted-shell\n' >"$HOME/stubs/omarchy-restart-shell"; printf '#!/usr/bin/env bash\n' >"$HOME/stubs/omarchy-plugin-validate"
+  chmod +x "$HOME/stubs/omarchy-restart-shell" "$HOME/stubs/omarchy-plugin-validate"
 }
 
 t_self_update_installs_the_release_and_nothing_after_it() {
   fake_self v2.0.0
   cli self-update --check --json; ok; eq "$(jqv '.available')" true "available"
   cli self-update; ok
+  has "$OUT" "restarted-shell" "output"
   eq "$(jq -r .version "$HOME/plugin/manifest.json")" 2.0.0 "installed version"
   unset STARTAPPIMAGE_PLUGIN_DIR
 }
@@ -485,6 +486,7 @@ t_self_update_installs_the_release_and_nothing_after_it() {
 t_self_update_leaves_a_newer_checkout_alone() {
   fake_self v0.0.1
   cli self-update; ok; has "$OUT" "is up to date" "output"
+  [[ $OUT != *restarted-shell* ]] || fail "no restart when there is nothing to update"
   eq "$(jq -r .version "$HOME/plugin/manifest.json")" 1.0.0 "installed version"
   unset STARTAPPIMAGE_PLUGIN_DIR
 }
